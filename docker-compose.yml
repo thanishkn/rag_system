@@ -1,0 +1,119 @@
+version: '3.8'
+
+services:
+  # Kubernetes Document Retriever Service
+  kubernetes-retriever:
+    build:
+      context: ./services/kubernetes_retriever
+      dockerfile: Dockerfile
+    container_name: kubernetes-retriever
+    ports:
+      - "5001:5001"
+    volumes:
+      # Mount documents (read-only)
+      - ./kubernetes_docs.txt:/data/kubernetes_docs.txt:ro
+      # Mount cache directory for BM25 index
+      - kubernetes-cache:/cache
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+    networks:
+      - rag-network
+
+  # GitHub Document Retriever Service
+  github-retriever:
+    build:
+      context: ./services/github_retriever
+      dockerfile: Dockerfile
+    container_name: github-retriever
+    ports:
+      - "5002:5002"
+    volumes:
+      # Mount documents (read-only)
+      - ./github_docs.txt:/data/github_docs.txt:ro
+      # Mount cache directory for BM25 index
+      - github-cache:/cache
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5002/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+    networks:
+      - rag-network
+
+  # LLM Service (Flan-T5)
+  llm-service:
+    build:
+      context: ./services/llm_service
+      dockerfile: Dockerfile
+    container_name: llm-service
+    ports:
+      - "5003:5003"
+    volumes:
+      # Mount local models folder (writable for cache)
+      - ./models:/models
+    environment:
+      - HF_HOME=/models
+      - HF_HUB_OFFLINE=1
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5003/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s  # LLM takes longer to start
+    restart: unless-stopped
+    # Uncomment if you have GPU support
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+    networks:
+      - rag-network
+
+  # Main Orchestrator Service
+  orchestrator:
+    build:
+      context: ./services/orchestrator
+      dockerfile: Dockerfile
+    container_name: orchestrator
+    ports:
+      - "5000:5000"
+    depends_on:
+      kubernetes-retriever:
+        condition: service_healthy
+      github-retriever:
+        condition: service_healthy
+      llm-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - rag-network
+
+# Named volumes for persistent storage
+volumes:
+  kubernetes-cache:
+    driver: local
+  github-cache:
+    driver: local
+  llm-models:
+    driver: local
+
+# Network for inter-service communication
+networks:
+  rag-network:
+    driver: bridge
